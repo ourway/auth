@@ -20,11 +20,15 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 
 check_venv() {
     V=$1
+    FORBID="$EXCLUDED pip"
     echo "== checking $V"
     grep -qx 'include-system-site-packages = false' "$V/pyvenv.cfg" \
         || fail "$V/pyvenv.cfg does not say include-system-site-packages = false"
-    "$V/bin/python" -m pip check || fail "pip check failed in $V"
-    (cd "$APP" && "$V/bin/python" - "$V" "$EXCLUDED") <<'PY' || fail "venv content check failed for $V"
+    if [ "${2:-}" = "--with-pip" ]; then
+        "$V/bin/python" -m pip check || fail "pip check failed in $V"
+        FORBID=$EXCLUDED
+    fi
+    (cd "$APP" && "$V/bin/python" - "$V" "$FORBID") <<'PY' || fail "venv content check failed for $V"
 import importlib.metadata as m
 import os
 import sys
@@ -140,9 +144,11 @@ case "${1:-}" in
             echo "   removing stale build metadata $STALE ($(grep -m1 '^Version' "$STALE/PKG-INFO" 2>/dev/null))"
             rm -rf "$STALE"
         done
+        check_venv "$NEW" --with-pip
+        "$NEW/bin/python" -m pip uninstall -q -y pip
         check_venv "$NEW"
         trial_serve "$NEW"
-        "$NEW/bin/python" -m pip freeze --all > "$NEW/FREEZE.txt"
+        "$NEW/bin/python" -c 'import importlib.metadata as m; print("\n".join(sorted(d.name + "==" + d.version for d in m.distributions())))' > "$NEW/FREEZE.txt"
         git -C "$APP" rev-parse HEAD > "$NEW/VERIFIED"
         echo "BUILT AND VERIFIED: $NEW"
         ;;
