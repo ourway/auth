@@ -36,7 +36,7 @@ class Instance:
                 payload = error.read()[:400].decode(errors="replace")
                 if error.code == 429 or error.code >= 500:
                     if attempt < 5:
-                        time.sleep(min(30.0, float(error.headers.get("Retry-After") or 2 ** attempt)))
+                        time.sleep(retry_delay(error.headers, attempt))
                         continue
                 raise ReplayError(f"{self.label} {method} {path}: HTTP {error.code} {payload}") from None
             except (urllib.error.URLError, TimeoutError, OSError) as error:
@@ -49,6 +49,14 @@ class Instance:
 
 def quote(value: str) -> str:
     return urllib.parse.quote(value, safe="")
+
+
+def retry_delay(headers, attempt: int) -> float:
+    value = headers.get("Retry-After")
+    try:
+        return min(30.0, float(value)) if value is not None else 2.0 ** attempt
+    except ValueError:
+        return 2.0 ** attempt
 
 
 def snapshot(instance: Instance) -> dict:

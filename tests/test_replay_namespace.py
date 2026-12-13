@@ -26,6 +26,7 @@ class FakeAuth:
         self.refuse_memberships = refuse_memberships
         self.calls = []
         self.failures = {}
+        self.retry_after = None
 
     def summary(self, fp: str) -> dict:
         return {
@@ -103,6 +104,8 @@ def serve(state: FakeAuth, request) -> str:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            if status == 429 and state.retry_after:
+                self.send_header("Retry-After", state.retry_after)
             self.end_headers()
             self.wfile.write(data)
 
@@ -248,6 +251,19 @@ def test_429_and_5xx_are_retried(two):
     assert run(source, target) == 0
     assert target_state.calls.count(("GET", "/api/roles")) == 2
     assert source_state.calls.count(("GET", "/api/members/owner")) == 3
+
+
+def test_an_http_date_retry_after_falls_back_to_backoff(two, monkeypatch):
+    sleeps: list = []
+    monkeypatch.setattr(replay.time, "sleep", sleeps.append)
+    target_state = FakeAuth()
+    target_state.failures[("GET", "/api/roles")] = [429]
+    target_state.retry_after = "Sun, 13 Dec 2026 13:00:00 GMT"
+    source, target = two(FakeAuth(SOURCE_ROLES, strict=False), target_state)
+    assert run(source, target) == 0
+    assert sleeps == [1.0]
+    assert replay.retry_delay({"Retry-After": "7"}, 0) == 7.0
+    assert replay.retry_delay({}, 3) == 8.0
 
 
 def test_a_retry_gives_up_after_five_attempts(two, capsys):
