@@ -13,13 +13,14 @@ Infra is moving auth onto the uptime host (de-nuremberg-netcup-vps-linux-2c4g-up
 - The release artifact shall provide `deploy/install`, which, run as user auth from the release directory with `./.venv`, applies migretti migrations (apply, then verify) and provisions 6 months of audit_log partitions, and exits non-zero on any failure. It shall finish within the 900 s limit set by infra.
 - The release artifact shall carry reviewed copies `deploy/uptime/auth.service` (WorkingDirectory=/srv/auth/current, bind 127.0.0.1:8110, 3 workers, MemoryMax=400M) and `deploy/uptime/auth-audit-partitions.timer`, byte-identical to what infra installs.
 - If the lock file cannot install on Python 3.13 or the OSV check reports an advisory, then the release job shall fail and no artifact shall be published.
+- When the release job succeeds, it shall also publish sbom.cdx.json describing exactly the distributions installed in the release's venv, and shall fail if any installed distribution is not pinned with a sha256 in deploy/uptime/requirements.txt.
 - Migrations shall be forward-only, because a force push of an older commit makes that commit deployable.
 
 ## Delivery
 
 1. First push: `.rodmena/ci.yml` with the gate jobs (quality, tests, postgres) and `scripts/ci_postgres.py`. The lock moves mypy from 2.3.1 to 2.4.1 (with its own dependencies ast-serialize 0.13.1 and librt 0.16.0). On Python 3.12 and later the lock resolves `deprecated` 3.0.0, whose `sphinx.py` uses a `type` statement, and mypy 2.3.1 stops on it with a syntax error when targeting 3.10. A newer `deprecated` (3.0.1) does not help. mypy 2.4.1 does.
 2. Second push: the release job, `deploy/uptime/requirements.txt` (the hashed export of `uv.lock` with the `c`, `migrations` and `server` extras), `deploy/build-venv`, `deploy/install`, and three reviewed units (`auth.service`, `auth-audit-partitions.service`, `auth-audit-partitions.timer`). Infra added the partition service to its compare list (infra dc20fef).
-3. Third push, once the director has minted a provenance key for auth and CI holds it as `PROVENANCE_API_KEY` scoped to `refs/heads/main`: a job on a `uk` node that registers each release and its SBOM in provenance. The director ruled on 2026-12-13 that a sha with no provenance release does not deploy.
+3. The release job also publishes `sbom.cdx.json`: CycloneDX 1.5 listing the distributions installed in the venv that the release check built, each with every sha256 the lock allows, plus auth as the application component with the tarball's sha256 and the git sha. The lock is universal, so it pins packages the uptime host never installs (greenlet, sqlalchemy 2.0.54 for Python below 3.11, tzdata on Windows), and the SBOM leaves them out. An installed package the lock does not pin fails the job. ci-conductor proposed (2b, 01M9PW9GZ8QBWWR6E2ETHWY829) that CI's conductor registers each release and this SBOM in provenance when main goes green. If the director prefers per-repo registration, auth adds a job on a `uk` node with `PROVENANCE_API_KEY` instead. The director ruled on 2026-12-13 that a sha with no provenance release does not deploy.
 
 ## Technical problems
 

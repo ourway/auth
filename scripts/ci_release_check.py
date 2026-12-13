@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import shutil
@@ -35,6 +36,10 @@ PREPARE = (
     "    sys.exit('the release check role can bypass row-level security')\n"
     "print(c.with_parts(url, c.ROLE, c.ROLE_PASSWORD, c.DB))\n"
 )
+INSTALLED = (
+    "import importlib.metadata as m, json\n"
+    "print(json.dumps(sorted({(d.metadata['Name'], d.version) for d in m.distributions()})))\n"
+)
 
 
 def fail(message: str) -> None:
@@ -47,7 +52,10 @@ def say(message: str) -> None:
 
 
 def clean_env(work: Path, **extra: str) -> dict:
-    return {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8", **extra}
+    base = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(work / "home"), "LANG": "C.UTF-8"}
+    if os.environ.get("TMPDIR"):
+        base["TMPDIR"] = os.environ["TMPDIR"]
+    return {**base, **extra}
 
 
 def unit_lines(path: Path, key: str) -> list:
@@ -166,6 +174,11 @@ def main(argv: list) -> int:
     venvs = work / "venvs"
     venvs.mkdir()
     venv = build_venv(release, venvs, work)
+    listing = subprocess.run([str(venv / "bin" / "python"), "-I", "-c", INSTALLED], capture_output=True, text=True)
+    if listing.returncode != 0:
+        fail(f"listing the venv's distributions: {listing.stderr[-2000:]}")
+    (work / "installed.json").write_text(listing.stdout)
+    say(f"{len(json.loads(listing.stdout))} installed distributions written to {work / 'installed.json'}")
     app_url = subprocess.run([str(venv / "bin" / "python"), "-I", "-c", PREPARE, str(CHECKOUT / "scripts")],
                              env=clean_env(work, PG_SUPER_URL=super_url), capture_output=True, text=True)
     if app_url.returncode != 0:

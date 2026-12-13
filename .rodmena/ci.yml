@@ -52,7 +52,7 @@ jobs:
       - postgres:18
     cache: [uv]
     timeout_minutes: 30
-    artifacts: [release.tar.gz]
+    artifacts: [release.tar.gz, sbom.cdx.json]
     artifacts_when: on_success
     artifacts_required: true
     steps:
@@ -60,3 +60,5 @@ jobs:
         run: python3 -I scripts/make_release.py release.tar.gz
       - name: Build the venv, install and serve the release as the uptime host will
         run: python3 -I scripts/ci_release_check.py release.tar.gz
+      - name: SBOM of the installed set, with hashes from the lock
+        run: python3 -I scripts/release_sbom.py release.tar.gz "$TMPDIR/auth-release-check/installed.json" sbom.cdx.json
