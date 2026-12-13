@@ -1,0 +1,41 @@
+# 51. House CI on ci.rodmena.co.uk and pull-deploy to the uptime host
+
+Ticket: issuedb #51. Infra ticket: #325.
+
+Infra is moving auth onto the uptime host (de-nuremberg-netcup-vps-linux-2c4g-uptime, Debian 13, Python 3.13.5). The director wants every install there to come from CI. The repository moved to Codebase, and ci.rodmena.co.uk registered `rodmena-limited/auth` on branch main. The deploy contract was agreed with ci-conductor (message 01M9PSTW8FBEHA6KY1XPJ2MKQ4) and infra (commit 5466abb, `rodmena-deploy@auth.service`).
+
+## EARS spec
+
+- When a commit is pushed to Codebase main, CI (ci.rodmena.co.uk) shall run ruff, mypy, the sqlite suite and the PostgreSQL suite with migretti on Python 3.13, and shall fail the pipeline if any of them fails or if the PostgreSQL suite reports a skip.
+- The PostgreSQL suite in CI shall run as a role with NOSUPERUSER and NOBYPASSRLS, and the gate shall fail before any test runs if that role can bypass row-level security.
+- When every gate job on main has passed, the release job shall produce exactly one artifact, release.tar.gz, containing regular files and directories only, with no secrets.
+- The release artifact shall provide `deploy/build-venv <venvs-root>`, which builds or reuses a dependency-only venv named after the lock file's hash, ends with an OSV check of the installed set, prints the venv path as its last stdout line, and exits 0 (ready), 75 (transient) or another code (refused).
+- The release artifact shall provide `deploy/install`, which, run as user auth from the release directory with `./.venv`, applies migretti migrations (apply, then verify) and provisions 6 months of audit_log partitions, and exits non-zero on any failure. It shall finish within the 900 s limit set by infra.
+- The release artifact shall carry reviewed copies `deploy/uptime/auth.service` (WorkingDirectory=/srv/auth/current, bind 127.0.0.1:8110, 3 workers, MemoryMax=400M) and `deploy/uptime/auth-audit-partitions.timer`, byte-identical to what infra installs.
+- If the lock file cannot install on Python 3.13 or the OSV check reports an advisory, then the release job shall fail and no artifact shall be published.
+- Migrations shall be forward-only, because a force push of an older commit makes that commit deployable.
+
+## Delivery
+
+1. First push: `.rodmena/ci.yml` with the gate jobs (quality, tests, postgres) and `scripts/ci_postgres.py`. The lock moves mypy from 2.3.1 to 2.4.1 (with its own dependencies ast-serialize 0.13.1 and librt 0.16.0). On Python 3.12 and later the lock resolves `deprecated` 3.0.0, whose `sphinx.py` uses a `type` statement, and mypy 2.3.1 stops on it with a syntax error when targeting 3.10. A newer `deprecated` (3.0.1) does not help. mypy 2.4.1 does.
+2. Second push: the release job, the Linux/py3.13 hashed lock with the server and migrations extras, `deploy/build-venv`, `deploy/install` and the two reviewed units.
+
+## Technical problems
+
+1. Gate parity with the GitHub workflow on a new runner and Python 3.13.
+2. A reproducible, hash-locked dependency set for Linux/py3.13, separate from vm-2's FreeBSD/py3.12 lock (`deploy/requirements-vm2.txt`).
+3. An unprivileged install that fits the contract above.
+
+## Solution domains
+
+- CI: house CI (`.rodmena/ci.yml`, image ci-python:3.13, postgres:18 service). GitHub Actions is excluded by house rule.
+- Locking: `uv export` with hashes, installed with `pip --require-hashes --no-deps`, the pattern `rebuild_venv.sh` already uses on vm-2.
+- Migrations: migretti, the house standard.
+
+## Alternatives
+
+- Who builds the venv: the poller's `deploy-auth` user [CHOSEN] or user `auth` in a sibling directory [REJECTED: the service user could write the code it then executes].
+- What the venv holds: dependencies only, with auth run from the release directory [CHOSEN], or auth installed into the venv [REJECTED: a code-only release could no longer reuse the venv].
+- Migration role: the app role, which owns the tables under FORCE RLS [CHOSEN for now], or a separate migrate role [DEFERRED: needs the table ownership reworked under RLS, so it gets its own ticket].
+- PostgreSQL test database name: `auth_test` [CHOSEN], because the test conftest only accepts `auth_test` and `postgres_test`. `auth_ci` was tried first and every test refused to run.
+- Worker count against memory: 3 workers with MemoryMax=400M [CHOSEN by infra on 2026-12-13] or 2 workers with 300M [REJECTED]. vm-2 measured 89 to 92 MB RSS per process. Infra asked for memory.current and memory.peak after the first release so the cap can be lowered.

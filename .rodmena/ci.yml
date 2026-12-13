@@ -1,0 +1,44 @@
+version: 1
+
+concurrency:
+  group: ci-${{ ref }}
+  cancel_in_progress: true
+
+jobs:
+
+  quality:
+    name: "lint and types"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    cache: [uv]
+    timeout_minutes: 15
+    steps:
+      - name: Install
+        run: uv sync --frozen --extra dev --extra ratelimit --extra migrations
+      - name: Ruff
+        run: uv run --frozen ruff check .
+      - name: Mypy
+        run: uv run --frozen mypy .
+
+  tests:
+    name: "tests (sqlite)"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    cache: [uv]
+    timeout_minutes: 20
+    steps:
+      - name: Install
+        run: uv sync --frozen --extra dev --extra ratelimit --extra migrations
+      - name: Pytest
+        run: uv run --frozen pytest -q -p no:cacheprovider
+
+  postgres:
+    name: "tests (postgres, encryption on)"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    services:
+      - postgres:18
+    cache: [uv]
+    timeout_minutes: 20
+    steps:
+      - name: Install
+        run: uv sync --frozen --extra dev --extra migrations
+      - name: Migrations and the PostgreSQL suite as a role that cannot bypass RLS
+        run: uv run --frozen python scripts/ci_postgres.py
