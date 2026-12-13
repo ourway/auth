@@ -21,6 +21,7 @@ EXECUTABLE = {"deploy/build-venv", "deploy/install"}
 EXTRA_FILES = [
     "gunicorn_config.py",
     "scripts/provision_audit_partitions.py",
+    "scripts/replay_namespace.py",
     "deploy/build-venv",
     "deploy/install",
     "deploy/uptime/requirements.txt",

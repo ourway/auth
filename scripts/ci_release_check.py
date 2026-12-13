@@ -110,7 +110,18 @@ def wait_ready(base: str, server: subprocess.Popen) -> None:
     fail("gunicorn did not answer /health within 60 s")
 
 
-def exercise(base: str, version: str) -> None:
+def replay_self_check(base: str, release: Path, work: Path, client_key: str) -> None:
+    command = [str(release / ".venv" / "bin" / "python"), "-I", str(release / "scripts" / "replay_namespace.py"),
+               "--source", base, "--target", base, "--apply"]
+    done = subprocess.run(command, env=clean_env(work, AUTH_REPLAY_CLIENT_KEY=client_key),
+                          capture_output=True, text=True, timeout=120)
+    if done.returncode != 0 or "target matches the source" not in done.stdout:
+        fail(f"replay_namespace against the served instance exited {done.returncode}: "
+             f"{(done.stdout + done.stderr)[-2000:]}")
+    say("replay_namespace read the served instance, found no drift, and left it unchanged")
+
+
+def exercise(base: str, version: str, release: Path, work: Path) -> None:
     for path in ("/health", "/readyz"):
         get_status, _ = http("GET", base + path)
         head_status, head_body = http("HEAD", base + path)
@@ -121,7 +132,8 @@ def exercise(base: str, version: str) -> None:
     if status != 200 or version.encode() not in body:
         fail(f"/llms.txt answered {status} without version {version}")
     say(f"/llms.txt names version {version}")
-    key = {"Authorization": f"Bearer {uuid.uuid4()}"}
+    client_key = str(uuid.uuid4())
+    key = {"Authorization": f"Bearer {client_key}"}
     role = f"release_check_{uuid.uuid4().hex[:8]}"
     created, body = http("POST", f"{base}/api/role/{role}", key)
     listed, roles = http("GET", f"{base}/api/roles", key)
@@ -131,6 +143,7 @@ def exercise(base: str, version: str) -> None:
     if other != 200 or role.encode() in others:
         fail(f"another namespace sees the role: GET {other} {others[:200]!r}")
     say("role written and read back in one namespace, absent from another")
+    replay_self_check(base, release, work, client_key)
 
 
 def serve(release: Path, work: Path, env: dict, version: str) -> None:
@@ -145,7 +158,7 @@ def serve(release: Path, work: Path, env: dict, version: str) -> None:
                               stdout=log, stderr=subprocess.STDOUT)
     try:
         wait_ready(f"http://127.0.0.1:{port}", server)
-        exercise(f"http://127.0.0.1:{port}", version)
+        exercise(f"http://127.0.0.1:{port}", version, release, work)
     except SystemExit:
         log.flush()
         sys.stderr.write((work / "gunicorn.log").read_text()[-6000:])

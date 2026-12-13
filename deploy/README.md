@@ -32,3 +32,23 @@ runs `deploy/install` as user auth with `/etc/auth/auth.env`, switches
   `auth-audit-partitions.timer` must match `/etc/systemd/system/` byte for
   byte, or infra's deploy step refuses the release. Send infra the new bytes
   before merging a change to them.
+
+## Copying a namespace into a fresh instance
+
+`scripts/replay_namespace.py` (stdlib only) copies one namespace's roles,
+role permissions, memberships and the `strict_users` setting from a source
+instance to a target, using the same client key on both sides. The key's first
+use on the target creates its namespace, and the script refuses to run if the
+two sides report different fingerprints or the source is empty.
+
+    AUTH_REPLAY_CLIENT_KEY=<client key> .venv/bin/python scripts/replay_namespace.py \
+        --source https://auth.rodmena.co.uk --target http://127.0.0.1:8110 \
+        --exclude-user svc_owner
+
+That is the dry run: it prints every addition, every entry the target has and
+the source does not (which it leaves alone), and user API key counts on the
+source. Add `--apply` to write. While adding memberships under `strict_users`
+it turns the setting off and restores the source's value afterwards, then
+re-reads the target and fails unless everything matches. It never deletes,
+and it never copies user API keys: only their hashes exist, so keys have to be
+reissued on the target.
