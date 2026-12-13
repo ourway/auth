@@ -18,7 +18,8 @@ Infra is moving auth onto the uptime host (de-nuremberg-netcup-vps-linux-2c4g-up
 ## Delivery
 
 1. First push: `.rodmena/ci.yml` with the gate jobs (quality, tests, postgres) and `scripts/ci_postgres.py`. The lock moves mypy from 2.3.1 to 2.4.1 (with its own dependencies ast-serialize 0.13.1 and librt 0.16.0). On Python 3.12 and later the lock resolves `deprecated` 3.0.0, whose `sphinx.py` uses a `type` statement, and mypy 2.3.1 stops on it with a syntax error when targeting 3.10. A newer `deprecated` (3.0.1) does not help. mypy 2.4.1 does.
-2. Second push: the release job, the Linux/py3.13 hashed lock with the server and migrations extras, `deploy/build-venv`, `deploy/install` and the two reviewed units.
+2. Second push: the release job, `deploy/uptime/requirements.txt` (the hashed export of `uv.lock` with the `c`, `migrations` and `server` extras), `deploy/build-venv`, `deploy/install`, and three reviewed units (`auth.service`, `auth-audit-partitions.service`, `auth-audit-partitions.timer`). Infra added the partition service to its compare list (infra dc20fef).
+3. Third push, once the director has minted a provenance key for auth and CI holds it as `PROVENANCE_API_KEY` scoped to `refs/heads/main`: a job on a `uk` node that registers each release and its SBOM in provenance. The director ruled on 2026-12-13 that a sha with no provenance release does not deploy.
 
 ## Technical problems
 
@@ -38,4 +39,7 @@ Infra is moving auth onto the uptime host (de-nuremberg-netcup-vps-linux-2c4g-up
 - What the venv holds: dependencies only, with auth run from the release directory [CHOSEN], or auth installed into the venv [REJECTED: a code-only release could no longer reuse the venv].
 - Migration role: the app role, which owns the tables under FORCE RLS [CHOSEN for now], or a separate migrate role [DEFERRED: needs the table ownership reworked under RLS, so it gets its own ticket].
 - PostgreSQL test database name: `auth_test` [CHOSEN], because the test conftest only accepts `auth_test` and `postgres_test`. `auth_ci` was tried first and every test refused to run.
+- Release layout: the wheel unpacked into the release directory, including `auth-<version>.dist-info` [CHOSEN], so `importlib.metadata.version("auth")` reports the real version when auth runs from the release directory, or the source tree copied in [REJECTED: auth would report 0.0.0.dev0 on /docs and /llms.txt, and the files would differ from the published package].
+- OSV check: stdlib-only query to api.osv.dev's querybatch inside build-venv [CHOSEN, kept until the provenance gate has blocked a known-bad release on the uptime host], or pip-audit in the venv [REJECTED: adds a package that the check itself would need to vouch for]. pip is removed from the venv after install, so the check covers only what auth runs.
+- gunicorn pid file: `--pid /run/auth/gunicorn.pid` with RuntimeDirectory=auth [CHOSEN], because gunicorn_config.py names a path under a developer home directory that user auth cannot write.
 - Worker count against memory: 3 workers with MemoryMax=400M [CHOSEN by infra on 2026-12-13] or 2 workers with 300M [REJECTED]. vm-2 measured 89 to 92 MB RSS per process. Infra asked for memory.current and memory.peak after the first release so the cap can be lowered.

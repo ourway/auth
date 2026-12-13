@@ -1,0 +1,44 @@
+[Unit]
+Description=auth authorization service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+User=auth
+Group=auth
+WorkingDirectory=/srv/auth/current
+Environment=AUTH_DATABASE_POOL_SIZE=2
+Environment=AUTH_DATABASE_MAX_OVERFLOW=2
+EnvironmentFile=/etc/auth/auth.env
+RuntimeDirectory=auth
+RuntimeDirectoryMode=0750
+ExecStart=/srv/auth/current/.venv/bin/python -m gunicorn --config gunicorn_config.py --bind 127.0.0.1:8110 --workers 3 --pid /run/auth/gunicorn.pid --access-logfile - --error-logfile - auth.main:app
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=5
+MemoryMax=400M
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

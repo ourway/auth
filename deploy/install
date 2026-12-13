@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+PY=./.venv/bin/python
+[ -x "$PY" ] || { echo "install: no $PY in $(pwd)" >&2; exit 2; }
+[ -f auth/__init__.py ] || { echo "install: $(pwd) is not an auth release directory" >&2; exit 2; }
+echo "install: auth $("$PY" -c 'import auth; print(auth.__version__)') from $(pwd)"
+"$PY" -m auth.migrate apply
+"$PY" -m auth.migrate verify
+"$PY" scripts/provision_audit_partitions.py --months 6
+echo "install: done"

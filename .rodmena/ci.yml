@@ -42,3 +42,21 @@ jobs:
         run: uv sync --frozen --extra dev --extra migrations
       - name: Migrations and the PostgreSQL suite as a role that cannot bypass RLS
         run: uv run --frozen python scripts/ci_postgres.py
+  release:
+    name: "release"
+    image: containers.rodmena.co.uk/rodmena/ci-python:3.13
+    needs: [quality, tests, postgres]
+    when:
+      refs: [refs/heads/main]
+    services:
+      - postgres:18
+    cache: [uv]
+    timeout_minutes: 30
+    artifacts: [release.tar.gz]
+    artifacts_when: on_success
+    artifacts_required: true
+    steps:
+      - name: Build release.tar.gz from the wheel, the hashed lock and the reviewed units
+        run: python3 -I scripts/make_release.py release.tar.gz
+      - name: Build the venv, install and serve the release as the uptime host will
+        run: python3 -I scripts/ci_release_check.py release.tar.gz

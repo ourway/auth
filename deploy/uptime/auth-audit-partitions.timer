@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily audit_log partition runway for auth
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+Unit=auth-audit-partitions.service
+
+[Install]
+WantedBy=timers.target

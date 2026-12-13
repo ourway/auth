@@ -1,0 +1,188 @@
+#!/usr/bin/env -S python3 -I
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import sysconfig
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+READY, REFUSED, TRANSIENT = 0, 2, 75
+RELEASE = Path(__file__).resolve().parent.parent
+LOCK = RELEASE / "deploy" / "uptime" / "requirements.txt"
+EXCLUDED = {"pillow", "pyjwt", "filelock", "brotli", "psycopg-binary"}
+OSV_URL = os.environ.get("AUTH_OSV_URL", "https://api.osv.dev/v1/querybatch")
+NETWORK_MARKERS = (
+    "Temporary failure in name resolution",
+    "Max retries exceeded",
+    "Read timed out",
+    "Connection reset",
+    "ConnectionError",
+    "NewConnectionError",
+    "HTTP error 5",
+)
+
+
+class Stop(Exception):
+    def __init__(self, code: int, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def log(message: str) -> None:
+    print(f"build-venv: {message}", file=sys.stderr, flush=True)
+
+
+def venv_name() -> str:
+    identity = hashlib.sha256()
+    identity.update(LOCK.read_bytes())
+    identity.update(sys.version.encode())
+    identity.update(os.path.realpath(sys.executable).encode())
+    return f"py{sys.version_info.major}{sys.version_info.minor}-{identity.hexdigest()[:16]}"
+
+
+def prerequisites() -> None:
+    missing = []
+    if not Path(sysconfig.get_paths()["include"], "Python.h").is_file():
+        missing.append(f"Python.h for {sys.executable} (python{sys.version_info.major}.{sys.version_info.minor}-dev)")
+    if shutil.which("pg_config") is None:
+        missing.append("pg_config (libpq-dev)")
+    if shutil.which("cc") is None and shutil.which("gcc") is None:
+        missing.append("a C compiler (gcc)")
+    if missing:
+        raise Stop(REFUSED, "missing build prerequisites: " + "; ".join(missing))
+
+
+def run(args: list, what: str) -> str:
+    done = subprocess.run(args, capture_output=True, text=True)
+    if done.returncode == 0:
+        return done.stdout
+    output = (done.stdout + done.stderr)[-4000:]
+    sys.stderr.write(output)
+    if any(marker in output for marker in NETWORK_MARKERS):
+        raise Stop(TRANSIENT, f"{what} failed on a network error")
+    raise Stop(REFUSED, f"{what} failed with exit {done.returncode}")
+
+
+def inspect(python: Path) -> dict:
+    probe = (
+        "import importlib.metadata as m, json, sys\n"
+        "from psycopg import pq\n"
+        "d = sorted({(x.metadata['Name'].lower(), x.version) for x in m.distributions()})\n"
+        "print(json.dumps({'dists': d, 'impl': pq.__impl__, 'libpq': pq.version(), 'path': sys.path}))\n"
+    )
+    return json.loads(run([str(python), "-I", "-c", probe], "inspecting the venv"))
+
+
+def check(venv: Path) -> list:
+    cfg = (venv / "pyvenv.cfg").read_text()
+    if "include-system-site-packages = false" not in cfg:
+        raise Stop(REFUSED, f"{venv}/pyvenv.cfg allows system site-packages")
+    facts = inspect(venv / "bin" / "python")
+    names = {name for name, _ in facts["dists"]}
+    if facts["impl"] != "c":
+        raise Stop(REFUSED, f"psycopg implementation is {facts['impl']!r}, expected 'c' against the system libpq")
+    if names & EXCLUDED:
+        raise Stop(REFUSED, f"excluded distributions present: {sorted(names & EXCLUDED)}")
+    root = os.path.realpath(venv)
+    stray = [p for p in facts["path"] if "site-packages" in p and not os.path.realpath(p).startswith(root + os.sep)]
+    if stray:
+        raise Stop(REFUSED, f"sys.path reaches outside the venv: {stray}")
+    log(f"{len(facts['dists'])} distributions, psycopg impl c, libpq {facts['libpq']}")
+    return facts["dists"]
+
+
+def relocate(tmp: Path, final: Path) -> None:
+    old, new = str(tmp).encode(), str(final).encode()
+    for path in [tmp / "pyvenv.cfg", *sorted((tmp / "bin").iterdir())]:
+        if path.is_symlink() or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if old in data:
+            path.write_bytes(data.replace(old, new))
+
+
+def build(root: Path, final: Path) -> None:
+    prerequisites()
+    tmp = root / f".tmp-{final.name}-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        run([sys.executable, "-m", "venv", str(tmp)], "creating the venv")
+        pip = [str(tmp / "bin" / "python"), "-I", "-m", "pip", "--disable-pip-version-check", "--no-input"]
+        run([*pip, "install", "--no-cache-dir", "--no-compile", "--require-hashes", "--no-deps", "-r", str(LOCK)],
+            "pip install from the hashed lock")
+        run([*pip, "check"], "pip check")
+        run([*pip, "uninstall", "-y", "pip"], "removing pip from the venv")
+        check(tmp)
+        relocate(tmp, final)
+        try:
+            os.rename(tmp, final)
+        except OSError:
+            if not (final / "bin" / "python").exists():
+                raise
+            log(f"{final} appeared while building; using it")
+            return
+        run([str(final / "bin" / "python"), "-I", "-m", "compileall", "-q", str(final / "lib")], "compiling bytecode")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def osv(dists: list) -> None:
+    queries = [{"package": {"name": name, "ecosystem": "PyPI"}, "version": version} for name, version in dists]
+    request = urllib.request.Request(
+        OSV_URL,
+        data=json.dumps({"queries": queries}).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            answer = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code >= 500 or error.code == 429:
+            raise Stop(TRANSIENT, f"OSV answered {error.code}") from None
+        raise Stop(REFUSED, f"OSV refused the query with {error.code}") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        raise Stop(TRANSIENT, f"OSV unreachable: {type(error).__name__}") from None
+    results = answer.get("results")
+    if not isinstance(results, list) or len(results) != len(queries):
+        raise Stop(TRANSIENT, "OSV answered without one result per package")
+    found = [
+        f"{name}=={version}: {', '.join(v['id'] for v in result['vulns'])}"
+        for (name, version), result in zip(dists, results)
+        if result.get("vulns")
+    ]
+    if found:
+        raise Stop(REFUSED, "OSV advisories: " + "; ".join(found))
+    log(f"OSV: no advisories for {len(dists)} distributions")
+
+
+def main(argv: list) -> int:
+    if len(argv) != 1:
+        log("usage: deploy/build-venv <venvs-root>")
+        return REFUSED
+    os.environ.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    root = Path(argv[0]).resolve()
+    if not root.is_dir():
+        log(f"{root} is not a directory")
+        return REFUSED
+    final = root / venv_name()
+    try:
+        if (final / "bin" / "python").exists():
+            log(f"reusing {final}")
+        else:
+            log(f"building {final} with {sys.executable} {sys.version.split()[0]}")
+            build(root, final)
+        osv(check(final))
+    except Stop as stop:
+        log(str(stop))
+        return stop.code
+    print(final)
+    return READY
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
