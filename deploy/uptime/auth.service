@@ -1,7 +1,7 @@
 [Unit]
 Description=auth authorization service
 After=network-online.target postgresql.service
-Wants=network-online.target
+Wants=network-online.target postgresql.service
 
 [Service]
 Type=notify
@@ -17,7 +17,7 @@ ExecStart=/srv/auth/current/.venv/bin/python -m gunicorn --config gunicorn_confi
 ExecReload=/bin/kill -HUP $MAINPID
 KillMode=mixed
 TimeoutStopSec=30
-Restart=on-failure
+Restart=always
 RestartSec=5
 MemoryMax=400M
 UMask=0027
