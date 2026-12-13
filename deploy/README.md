@@ -52,3 +52,13 @@ it turns the setting off and restores the source's value afterwards, then
 re-reads the target and fails unless everything matches. It never deletes,
 and it never copies user API keys: only their hashes exist, so keys have to be
 reissued on the target.
+
+## vm-2 nginx
+
+`deploy/vm2/auth.conf` and `deploy/vm2/auth-common.inc` are reference copies
+of the live FreeBSD files at `/usr/local/etc/nginx/conf.d/`. They are edited
+on the host and reloaded there; the release never writes them. `auth.conf`
+holds the three server blocks (auth.rodmena.co.uk, .app and .com) and
+`auth-common.inc` the shared headers, the per-IP rate-limit location and the
+proxy settings. `deploy/auth.rodmena.app.conf` is the older single-vhost
+Certbot-era copy, kept for reference only.
