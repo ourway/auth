@@ -52,7 +52,7 @@ requests==2.34.2
 responses==0.26.3
 ruff==0.16.9
 SQLAlchemy==2.1.1
-sqlparse==0.6.0
+sqlparse==0.6.1
 types-requests==2.33.0.20260906
 types-waitress==3.0.1.20260724
 typing-inspection==0.4.4
